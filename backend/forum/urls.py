@@ -1,7 +1,14 @@
 from django.urls import path
 from . import views
+from . import auth_views
 
 urlpatterns = [
+    # Authentication
+    path('auth/login/', auth_views.login_view, name='login'),
+    path('auth/register/', auth_views.register_view, name='register'),
+    path('auth/logout/', auth_views.logout_view, name='logout'),
+    path('auth/user/', auth_views.current_user_view, name='current-user'),
+    
     # Categories
     path('categories/', views.CategoryListView.as_view(), name='category-list'),
     

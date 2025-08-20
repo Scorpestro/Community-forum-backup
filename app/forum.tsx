@@ -1,79 +1,217 @@
-import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useState, useEffect, useCallback } from 'react';
+import { View, Text, ScrollView, TouchableOpacity, StyleSheet, ActivityIndicator, Alert } from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
+import { apiService, Category, Discussion, User } from '../services/api';
+import { eventBus, EVENTS } from '../services/eventBus';
 
 export default function ForumScreen() {
-  const [selectedCategory, setSelectedCategory] = useState('All Discussions');
-  const [posts, setPosts] = useState([
-    {
-      id: 1,
-      title: 'Dealing with anxiety after my recent diagnosis',
-      author: 'Jennifer Thompson',
-      time: '3 hours ago',
-      category: 'Mental Health',
-      content: 'I was recently diagnosed with diabetes and have been struggling with anxiety...',
-      likes: 24,
-      comments: 12,
-      tags: ['#anxiety', '#diabetes', '#mentalhealth'],
-    },
-    {
-      id: 2,
-      title: 'Best exercises for lower back pain relief',
-      author: 'Dr. Marcus Williams',
-      time: '5 hours ago',
-      category: 'Fitness & Exercise',
-      content: 'Here are some effective exercises you can do at home to relieve lower back pain...',
-      likes: 31,
-      comments: 18,
-      tags: ['#backpain', '#exercise', '#fitness'],
-    },
-    {
-      id: 3,
-      title: 'Healthy meal prep ideas for busy professionals',
-      author: 'Sarah Johnson',
-      time: '1 day ago',
-      category: 'Nutrition',
-      content: 'As a busy professional, I struggle to maintain a healthy diet. Here are some meal prep ideas...',
-      likes: 42,
-      comments: 15,
-      tags: ['#nutrition', '#mealprep', '#healthyeating'],
-    },
-  ]);
+  const [selectedCategory, setSelectedCategory] = useState<number | null>(null);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [discussions, setDiscussions] = useState<Discussion[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
 
-  const categories = [
-    { name: 'All Discussions', count: 24 },
-    { name: 'General Health', count: 8 },
-    { name: 'Mental Health', count: 6 },
-    { name: 'Fitness & Exercise', count: 5 },
-    { name: 'Nutrition', count: 3 },
-    { name: 'Sleep Health', count: 2 },
-  ];
+  useEffect(() => {
+    loadData();
+  }, []);
 
-  const filteredPosts = selectedCategory === 'All Discussions' 
-    ? posts 
-    : posts.filter(post => post.category === selectedCategory);
+  // Listen for newly created discussions to refresh immediately
+  useEffect(() => {
+    const unsubscribe = eventBus.on(EVENTS.DISCUSSION_CREATED, (created: any) => {
+      // If payload has category id, switch to that category for user clarity
+      if (created && created.category) {
+        setSelectedCategory(created.category as number);
+      }
+      loadData();
+      // Defer discussions reload slightly to allow selectedCategory state to apply
+      setTimeout(() => loadDiscussions(), 0);
+    });
+    return unsubscribe;
+  }, [selectedCategory]);
+
+  useEffect(() => {
+    loadDiscussions();
+  }, [selectedCategory]);
+
+  // Refresh when screen gains focus (e.g., after creating a new post)
+  useFocusEffect(
+    useCallback(() => {
+      // Reload categories (for counts) and discussions
+      loadData();
+      loadDiscussions();
+      return () => {};
+    }, [selectedCategory])
+  );
+
+  const loadData = async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      
+      const [categoriesData, discussionsData] = await Promise.all([
+        apiService.getCategories(),
+        apiService.getDiscussions(selectedCategory)
+      ]);
+      
+      setCategories(categoriesData);
+      setDiscussions(discussionsData);
+
+      // Load current user info
+      try {
+        const user = await apiService.getCurrentUser();
+        setCurrentUser(user);
+      } catch (userError) {
+        // User might not be authenticated, that's okay
+        setCurrentUser(null);
+      }
+    } catch (error: any) {
+      console.error('Failed to load forum data:', error);
+      setError('Failed to load forum data. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadDiscussions = async () => {
+    try {
+      setError(null);
+      const discussionsData = await apiService.getDiscussions(selectedCategory || undefined);
+      // Ensure data is an array
+      if (Array.isArray(discussionsData)) {
+        setDiscussions(discussionsData);
+      } else {
+        console.error('Discussions API returned non-array:', discussionsData);
+        setDiscussions([]);
+      }
+    } catch (err) {
+      setError('Failed to load discussions');
+      console.error('Error loading discussions:', err);
+      setDiscussions([]);
+    }
+  };
+
+  const formatTimeAgo = (dateString: string) => {
+    const date = new Date(dateString);
+    const now = new Date();
+    const diffInSeconds = Math.floor((now.getTime() - date.getTime()) / 1000);
+    
+    if (diffInSeconds < 60) return 'just now';
+    if (diffInSeconds < 3600) return `${Math.floor(diffInSeconds / 60)}m ago`;
+    if (diffInSeconds < 86400) return `${Math.floor(diffInSeconds / 3600)}h ago`;
+    return `${Math.floor(diffInSeconds / 86400)}d ago`;
+  };
+
+  const handleLogout = async () => {
+    Alert.alert(
+      'Logout',
+      'Are you sure you want to logout?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Logout',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await apiService.logout();
+              router.replace('/login');
+            } catch (error) {
+              console.error('Logout failed:', error);
+              // Clear token anyway
+              apiService.clearToken();
+              router.replace('/login');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const getSelectedCategoryName = () => {
+    if (!selectedCategory) return 'All Discussions';
+    const category = categories.find(cat => cat.id === selectedCategory);
+    return category?.name || 'All Discussions';
+  };
+
+  if (loading) {
+    return (
+      <View style={[styles.container, styles.centered]}>
+        <ActivityIndicator size="large" color="#007AFF" />
+        <Text style={styles.loadingText}>Loading forum...</Text>
+      </View>
+    );
+  }
+
+  if (error) {
+    return (
+      <View style={[styles.container, styles.centered]}>
+        <Text style={styles.errorText}>{error}</Text>
+        <TouchableOpacity style={styles.retryButton} onPress={loadData}>
+          <Text style={styles.retryButtonText}>Retry</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>
+      {/* Header with user info and logout */}
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>Forum</Text>
+        <View style={styles.userInfo}>
+          {currentUser ? (
+            <View style={styles.userSection}>
+              <Text style={styles.welcomeText}>Welcome, {currentUser.username}</Text>
+              <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
+                <Text style={styles.logoutText}>Logout</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <TouchableOpacity 
+              style={styles.loginButton} 
+              onPress={() => router.push('/login')}
+            >
+              <Text style={styles.loginText}>Login</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      </View>
+
       <View style={styles.forumLayout}>
         <View style={styles.categoriesContainer}>
           <Text style={styles.sectionTitle}>Categories</Text>
           <ScrollView>
+            <TouchableOpacity
+              style={[
+                styles.categoryItem,
+                selectedCategory === null && styles.selectedCategory
+              ]}
+              onPress={() => setSelectedCategory(null)}
+            >
+              <Text style={[
+                styles.categoryText,
+                selectedCategory === null && styles.selectedCategoryText
+              ]}>
+                All Discussions
+              </Text>
+              <Text style={styles.categoryCount}>{discussions.length}</Text>
+            </TouchableOpacity>
             {categories.map((category) => (
               <TouchableOpacity
-                key={category.name}
+                key={category.id}
                 style={[
                   styles.categoryItem,
-                  selectedCategory === category.name && styles.selectedCategory
+                  selectedCategory === category.id && styles.selectedCategory
                 ]}
-                onPress={() => setSelectedCategory(category.name)}
+                onPress={() => setSelectedCategory(category.id)}
               >
                 <Text style={[
                   styles.categoryText,
-                  selectedCategory === category.name && styles.selectedCategoryText
+                  selectedCategory === category.id && styles.selectedCategoryText
                 ]}>
                   {category.name}
                 </Text>
-                <Text style={styles.categoryCount}>{category.count}</Text>
+                <Text style={styles.categoryCount}>{category.discussion_count}</Text>
               </TouchableOpacity>
             ))}
           </ScrollView>
@@ -83,27 +221,26 @@ export default function ForumScreen() {
         </View>
         
         <View style={styles.postsContainer}>
-          <Text style={styles.sectionTitle}>{selectedCategory}</Text>
+          <Text style={styles.sectionTitle}>{getSelectedCategoryName()}</Text>
           <ScrollView>
-            {filteredPosts.map((post) => (
-              <TouchableOpacity key={post.id} style={styles.postCard}>
-                <View style={styles.postHeader}>
-                  <Text style={styles.postTitle}>{post.title}</Text>
-                  <Text style={styles.postMeta}>{post.author} • {post.time} • {post.category}</Text>
+            {discussions.map((discussion) => (
+              <TouchableOpacity 
+                key={discussion.id} 
+                style={styles.discussionCard}
+                onPress={() => router.push(`/discussion/${discussion.id}` as any)}
+              >
+                <View style={styles.discussionHeader}>
+                  <Text style={styles.discussionTitle}>{discussion.title}</Text>
+                  <Text style={styles.discussionMeta}>
+                    by {discussion.author?.username} • {formatTimeAgo(discussion.created_at)}
+                  </Text>
                 </View>
-                <Text style={styles.postContent}>{post.content}</Text>
-                <View style={styles.postTags}>
-                  {post.tags.map((tag, index) => (
-                    <Text key={index} style={styles.tag}>{tag}</Text>
-                  ))}
-                </View>
-                <View style={styles.postActions}>
-                  <View style={styles.action}>
-                    <Text style={styles.actionText}>❤️ {post.likes}</Text>
-                  </View>
-                  <View style={styles.action}>
-                    <Text style={styles.actionText}>💬 {post.comments}</Text>
-                  </View>
+                <Text style={styles.discussionPreview} numberOfLines={2}>
+                  {discussion.content || 'No preview available'}
+                </Text>
+                <View style={styles.discussionFooter}>
+                  <Text style={styles.replyCount}>{discussion.reply_count || 0} replies</Text>
+                  <Text style={styles.viewCount}>{discussion.views || 0} views</Text>
                 </View>
               </TouchableOpacity>
             ))}
@@ -235,5 +372,75 @@ const styles = StyleSheet.create({
     marginLeft: 4,
     fontSize: 14,
     color: '#666',
+  },
+  centered: {
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  loadingText: {
+    marginTop: 16,
+    fontSize: 16,
+    color: '#666',
+  },
+  errorText: {
+    fontSize: 16,
+    color: '#dc3545',
+    textAlign: 'center',
+    marginBottom: 16,
+  },
+  retryButton: {
+    backgroundColor: '#007AFF',
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  retryButtonText: {
+    color: 'white',
+    fontSize: 16,
+    fontWeight: 'bold',
+  },
+  discussionCard: {
+    backgroundColor: 'white',
+    padding: 16,
+    marginBottom: 12,
+    borderRadius: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 2,
+    elevation: 2,
+  },
+  discussionHeader: {
+    marginBottom: 8,
+  },
+  discussionTitle: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#333',
+    marginBottom: 4,
+  },
+  discussionMeta: {
+    fontSize: 12,
+    color: '#666',
+  },
+  discussionPreview: {
+    fontSize: 14,
+    color: '#555',
+    lineHeight: 20,
+    marginBottom: 8,
+  },
+  discussionFooter: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  replyCount: {
+    fontSize: 12,
+    color: '#007AFF',
+    fontWeight: '500',
+  },
+  viewCount: {
+    fontSize: 12,
+    color: '#999',
   },
 });

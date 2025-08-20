@@ -1,20 +1,44 @@
-import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Alert, ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { apiService, Category } from '../services/api';
+import { eventBus, EVENTS } from '../services/eventBus';
 
 export default function NewPostScreen() {
+  const router = useRouter();
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [category, setCategory] = useState('General Health');
   const [tags, setTags] = useState<string[]>([]);
   const [currentTag, setCurrentTag] = useState('');
 
-  const categories = [
-    'General Health',
-    'Mental Health',
-    'Fitness & Exercise',
-    'Nutrition',
-    'Sleep Health',
-  ];
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const fetchCategories = async () => {
+      try {
+        setLoading(true);
+        const data = await apiService.getCategories();
+        // Ensure data is an array
+        if (Array.isArray(data)) {
+          setCategories(data);
+          if (data.length > 0) setSelectedCategoryId(data[0].id);
+        } else {
+          console.error('Categories API returned non-array:', data);
+          setError('Invalid categories data received');
+        }
+      } catch (e) {
+        console.error('Failed to load categories', e);
+        setError('Failed to load categories');
+      } finally {
+        setLoading(false);
+      }
+    };
+    fetchCategories();
+  }, []);
 
   const handleAddTag = () => {
     if (currentTag.trim() !== '' && !tags.includes(currentTag.trim())) {
@@ -27,21 +51,49 @@ export default function NewPostScreen() {
     setTags(tags.filter(t => t !== tag));
   };
 
-  const handleSubmit = () => {
-    // Here you would typically submit the post to your backend
-    console.log({
-      title,
-      content,
-      category,
-      tags
-    });
-    // Reset form
-    setTitle('');
-    setContent('');
-    setTags([]);
-    setCurrentTag('');
-    alert('Post created successfully!');
+  const handleSubmit = async () => {
+    if (!title.trim() || !content.trim()) {
+      Alert.alert('Missing fields', 'Please enter both title and content.');
+      return;
+    }
+    if (!selectedCategoryId) {
+      Alert.alert('Select category', 'Please choose a category.');
+      return;
+    }
+    try {
+      setSubmitting(true);
+      setError(null);
+      const created = await apiService.createDiscussion({
+        title: title.trim(),
+        content: content.trim(),
+        category: selectedCategoryId,
+      });
+      // Reset form
+      setTitle('');
+      setContent('');
+      setTags([]);
+      setCurrentTag('');
+      Alert.alert('Success', 'Post created successfully!');
+      // Notify forum to refresh and navigate back to forum tab
+      eventBus.emit(EVENTS.DISCUSSION_CREATED, created);
+      router.replace('/forum');
+    } catch (e: any) {
+      console.error('Failed to create discussion', e);
+      setError('Failed to create post');
+      Alert.alert('Error', e?.message || 'Failed to create post');
+    } finally {
+      setSubmitting(false);
+    }
   };
+
+  if (loading) {
+    return (
+      <View style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
+        <ActivityIndicator size="large" color="#007AFF" />
+        <Text style={{ marginTop: 12, color: '#666' }}>Loading...</Text>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -69,18 +121,18 @@ export default function NewPostScreen() {
           <View style={styles.categoriesContainer}>
             {categories.map((cat) => (
               <TouchableOpacity
-                key={cat}
+                key={cat.id}
                 style={[
                   styles.categoryButton,
-                  category === cat && styles.selectedCategoryButton
+                  selectedCategoryId === cat.id && styles.selectedCategoryButton
                 ]}
-                onPress={() => setCategory(cat)}
+                onPress={() => setSelectedCategoryId(cat.id)}
               >
                 <Text style={[
                   styles.categoryText,
-                  category === cat && styles.selectedCategoryText
+                  selectedCategoryId === cat.id && styles.selectedCategoryText
                 ]}>
-                  {cat}
+                  {cat.name}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -126,8 +178,8 @@ export default function NewPostScreen() {
           </View>
         </View>
 
-        <TouchableOpacity style={styles.submitButton} onPress={handleSubmit}>
-          <Text style={styles.submitButtonText}>Post</Text>
+        <TouchableOpacity style={styles.submitButton} onPress={handleSubmit} disabled={submitting}>
+          <Text style={styles.submitButtonText}>{submitting ? 'Posting...' : 'Post'}</Text>
         </TouchableOpacity>
       </ScrollView>
     </View>
